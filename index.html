@@ -154,6 +154,34 @@
         th:hover { background-color: #f0f9ff; }
 
 
+        .voice-switch {
+            display: flex;
+            width: fit-content;
+            margin: 1rem auto 0;
+            padding: 4px;
+            gap: 4px;
+            background: #ffffffed;
+            border: 1px solid #ddd6fe;
+            border-radius: 999px;
+            box-shadow: 0 2px 6px #4c1d9512;
+        }
+        .voice-switch button {
+            background: transparent;
+            border: 0;
+            border-radius: 999px;
+            padding: 0 1rem;
+            min-height: 42px;
+            color: #51446a;
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .voice-switch button:hover { background: #ede9fe; }
+        .voice-switch button[aria-pressed="true"] { background: #6d28d9; color: white; }
+        .voice-switch button:focus-visible { outline: 3px solid #4338ca; outline-offset: 2px; }
+        #voice-status { margin: 0; font-size: 0.875rem; color: #51446a; }
+        #voice-status:not(:empty) { margin-top: 0.5rem; }
+
         .speaker-icon {
             cursor: pointer;
             color: #6366f1;
@@ -434,6 +462,11 @@
             <p class="text-sm md:text-xl text-slate-600 font-medium bg-white/60 inline-block px-4 py-2 rounded-full shadow-sm backdrop-blur-sm">
                 🎧 點擊喇叭聽發音 · 👆 點擊行列做標記 · 🚀 切換分頁闖關
             </p>
+            <div class="voice-switch" role="group" aria-label="發音方式">
+                <button type="button" data-voice="ai" aria-pressed="true">AI 人聲</button>
+                <button type="button" data-voice="google" aria-pressed="false">Google 發音</button>
+            </div>
+            <p id="voice-status" role="status"></p>
         </header>
 
         <!-- 導航按鈕 -->
@@ -827,6 +860,7 @@
         const quizView = document.getElementById('quiz-view');
 
         // Voice and Audio
+        let playback = null;
         let selectedVoice = null;
         let audioCtx = null; // 新增：AudioContext 用於產生音效
 
@@ -870,67 +904,122 @@
             }
         }
 
+        const voiceButtons = document.querySelectorAll('[data-voice]');
+        const voiceStatus = document.getElementById('voice-status');
+        const voicePreference = 'verb-study.voice';
+        let voiceMode = 'ai';
+        try {
+            if (localStorage.getItem(voicePreference) === 'google') voiceMode = 'google';
+        } catch { /* Storage can be blocked for local files. */ }
+
         function loadVoices() {
-            const voices = speechSynthesis.getVoices();
-            selectedVoice = voices.find(voice => voice.name === 'Google US English' && voice.lang === 'en-US');
-            
-            if (!selectedVoice) {
-                selectedVoice = voices.find(voice => 
-                    voice.lang === 'en-US' && 
-                    (voice.name.includes('Samantha') || voice.name.includes('Fred') || voice.name.includes('Daniel') || voice.name.includes('Karen'))
-                );
-            }
-            if (!selectedVoice) {
-                 selectedVoice = voices.find(voice => voice.lang === 'en-US');
-            }
-            if (!selectedVoice) {
-                selectedVoice = voices.find(voice => voice.lang.startsWith('en'));
+            const voices = window.speechSynthesis?.getVoices() || [];
+            const english = voices.filter(voice => /^en([-_]|$)/i.test(voice.lang));
+            const google = english.filter(voice => /google/i.test(voice.name));
+            const american = voice => /^en[-_]US$/i.test(voice.lang);
+            selectedVoice = google.find(american) || google[0] || english.find(american) || english[0];
+            voiceStatus.textContent = '';
+            if (voiceMode === 'google' && !google.length) {
+                voiceStatus.textContent = selectedVoice
+                    ? '此瀏覽器未提供 Google 英語語音，改用 ' + selectedVoice.name + '。'
+                    : '目前找不到 Google 英語語音，暫用 AI 人聲。';
             }
         }
 
-        function speak(texts, iconElement = null) {
-            if (!('speechSynthesis' in window)) return;
-            if (!selectedVoice || speechSynthesis.getVoices().length === 0) loadVoices();
-
-            const wordsToSpeak = Array.isArray(texts) ? texts : [texts];
-            if (wordsToSpeak.length === 0) return;
-
-            speechSynthesis.cancel(); 
-            document.querySelectorAll('.speaker-icon.active').forEach(icon => {
-                icon.classList.remove('active');
+        function updateVoiceButtons() {
+            voiceButtons.forEach(button => {
+                button.setAttribute('aria-pressed', String(button.dataset.voice === voiceMode));
             });
+            loadVoices();
+        }
 
-            if (iconElement) {
-                iconElement.classList.add('active');
-            }
+        voiceButtons.forEach(button => button.addEventListener('click', () => {
+            stopPronunciation();
+            voiceMode = button.dataset.voice;
+            updateVoiceButtons();
+            try { localStorage.setItem(voicePreference, voiceMode); } catch { /* Session only. */ }
+        }));
 
-            let currentIndex = 0;
+        function pronunciationKey(text, form) {
+            if (text === 'read' && (form === 'pastSimple' || form === 'pastParticiple')) return 'read-past';
+            return text.replace('/', '-');
+        }
 
-            function speakNext() {
-                if (currentIndex < wordsToSpeak.length) {
-                    const utterance = new SpeechSynthesisUtterance(wordsToSpeak[currentIndex]);
-                    utterance.lang = 'en-US';
-                    if (selectedVoice) utterance.voice = selectedVoice;
-                    utterance.pitch = 1.1; 
-                    utterance.rate = 0.9; 
+        function stopPronunciation() {
+            if (!playback) return;
+            const { audio, icon } = playback;
+            playback = null;
+            audio.onended = null;
+            audio.onerror = null;
+            audio.pause();
+            if (icon) icon.classList.remove('active');
+            if (window.speechSynthesis) speechSynthesis.cancel();
+        }
 
-                    utterance.onend = () => {
-                        currentIndex++;
-                        speakNext();
-                    };
-                    
-                    utterance.onerror = (e) => {
-                         if (iconElement) iconElement.classList.remove('active');
-                    };
+        function speak(keys, icon = null) {
+            stopPronunciation();
+            const queue = Array.isArray(keys) ? keys : [keys];
+            if (!queue.length) return;
+            loadVoices();
+            const audio = new Audio();
+            const current = { audio, icon };
+            playback = current;
+            if (icon) icon.classList.add('active');
+            let index = 0;
 
-                    speechSynthesis.speak(utterance);
-                } else {
-                    if (iconElement) {
-                        iconElement.classList.remove('active');
+            function playNext() {
+                if (playback !== current) return;
+                if (index >= queue.length) {
+                    stopPronunciation();
+                    return;
+                }
+                const key = queue[index++];
+                const position = index;
+                let triedSpeech = false;
+                let triedAudio = false;
+                function playRecording() {
+                    if (playback !== current || position !== index) return;
+                    if (triedAudio) {
+                        stopPronunciation();
+                        return;
                     }
+                    triedAudio = true;
+                    audio.onended = playNext;
+                    audio.onerror = useBrowserVoice;
+                    audio.src = 'audio/verbs/' + key + '.mp3';
+                    audio.play().catch(useBrowserVoice);
+                }
+                function useBrowserVoice() {
+                    if (playback !== current || position !== index || triedSpeech) return;
+                    triedSpeech = true;
+                    if (triedAudio) voiceStatus.textContent = '音檔無法播放，改用瀏覽器朗讀。';
+                    audio.onended = null;
+                    audio.onerror = null;
+                    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+                        stopPronunciation();
+                        return;
+                    }
+                    if (!selectedVoice) loadVoices();
+                    const text = key === 'read-past' ? 'red' : key === 'read' ? 'reed' : key.replace('-', ' or ');
+                    const utterance = new SpeechSynthesisUtterance(text);
+                    utterance.lang = selectedVoice?.lang || 'en-US';
+                    if (selectedVoice) utterance.voice = selectedVoice;
+                    utterance.rate = 0.9;
+                    utterance.onend = playNext;
+                    utterance.onerror = () => {
+                        if (playback !== current || position !== index) return;
+                        if (!triedAudio) voiceStatus.textContent = '瀏覽器朗讀失敗，暫用 AI 人聲。';
+                        playRecording();
+                    };
+                    speechSynthesis.speak(utterance);
+                }
+                if (voiceMode === 'google' && selectedVoice && window.SpeechSynthesisUtterance) {
+                    useBrowserVoice();
+                } else {
+                    playRecording();
                 }
             }
-            speakNext();
+            playNext();
         }
 
         function createSpeakerIcon() {
@@ -944,7 +1033,7 @@
             return icon;
         }
 
-        function createTableCell(text, isHeader = false) {
+        function createTableCell(text, isHeader = false, form = null) {
             const cell = document.createElement(isHeader ? 'th' : 'td');
             cell.className = isHeader 
                 ? 'px-2 py-3 md:px-4 md:py-4 text-center text-xs md:text-sm font-bold text-slate-500 uppercase tracking-wider bg-slate-50 border-b border-slate-200 whitespace-nowrap' 
@@ -955,11 +1044,11 @@
                 contentDiv.className = 'table-cell-content flex items-center justify-center gap-1 md:gap-2';
                 contentDiv.appendChild(document.createTextNode(text));
                 
-                if (/^[a-zA-Z\s/]+$/.test(text)) { 
+                if (form) {
                      const speakerIcon = createSpeakerIcon();
                     speakerIcon.addEventListener('click', (e) => {
                         e.stopPropagation(); 
-                        speak(text, speakerIcon);
+                        speak(pronunciationKey(text, form), speakerIcon);
                     });
                     contentDiv.appendChild(speakerIcon);
                 }
@@ -983,8 +1072,8 @@
                 button.title = "播放整行";
                 button.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    const icon = button; 
-                    speak([verb.infinitive, verb.pastSimple, verb.pastParticiple, verb.presentParticiple], null);
+                    const keys = Object.keys(formLabels).map(form => pronunciationKey(verb[form], form));
+                    speak(keys);
                 });
                 cell.appendChild(button);
             } else {
@@ -1065,10 +1154,9 @@
                     });
 
                     row.appendChild(createPlayAllCell(verb));
-                    row.appendChild(createTableCell(verb.infinitive));
-                    row.appendChild(createTableCell(verb.pastSimple));
-                    row.appendChild(createTableCell(verb.pastParticiple));
-                    row.appendChild(createTableCell(verb.presentParticiple));
+                    for (const form of Object.keys(formLabels)) {
+                        row.appendChild(createTableCell(verb[form], false, form));
+                    }
                     row.appendChild(createTableCell(verb.translation));
                     tbody.appendChild(row);
                 });
@@ -1322,7 +1410,6 @@
                 return;
             }
             quizMode = document.querySelector('input[name="quiz-mode"]:checked').value;
-            speechSynthesis.cancel();
             quizLobby.classList.add('hidden-section');
             quizInterface.classList.remove('hidden-section');
             score = 0;
@@ -1335,12 +1422,13 @@
         }
 
         function returnToLobby() {
-            speechSynthesis.cancel();
+            stopPronunciation();
             quizInterface.classList.add('hidden-section');
             quizLobby.classList.remove('hidden-section');
         }
 
         function generateQuestion() {
+            stopPronunciation();
             const selectedCategories = Array.from(document.querySelectorAll('#category-selector input:checked')).map(input => parseInt(input.value));
             const selectedForms = Array.from(document.querySelectorAll('#form-selector input:checked')).map(input => input.value);
             
@@ -1381,7 +1469,7 @@
             answerInput.setAttribute('aria-label', `請輸入${typeText}（${typeCode}）`);
             answerInput.setAttribute('aria-describedby', 'question-target');
             
-            if (quizMode === 'spelling') speak(currentQuestion.answer.replace('/', ' or '));
+            if (quizMode === 'spelling') speak(pronunciationKey(currentQuestion.answer, currentQuestion.type));
             
             // 重置輸入框樣式
             answerInput.className = "w-full text-center text-xl md:text-3xl font-bold py-4 px-4 md:py-5 md:px-6 rounded-2xl border-4 border-slate-200 focus:border-purple-400 focus:ring-4 focus:ring-purple-100 outline-none transition-all placeholder:text-slate-300 bg-white shadow-inner text-slate-700";
@@ -1419,7 +1507,7 @@
                 return;
             }
 
-            const answerSpeech = currentQuestion.answer.replace('/', ' or ');
+            const answerSpeech = pronunciationKey(currentQuestion.answer, currentQuestion.type);
 
             // 移除輸入框預設樣式
             answerInput.classList.remove('border-slate-200', 'bg-white', 'text-slate-700', 'focus:border-purple-400', 'focus:ring-purple-100');
@@ -1487,6 +1575,7 @@
         }
 
         function switchTab(mode) {
+            stopPronunciation();
             if (mode === 'study') {
                 studyView.classList.remove('hidden-section');
                 quizView.classList.add('hidden-section');
@@ -1536,12 +1625,12 @@
         });
         
         document.body.addEventListener('click', () => {
-             if (speechSynthesis.getVoices().length === 0) loadVoices();
+             if (!selectedVoice) loadVoices();
              initAudio(); // 初始化音效引擎
         }, { once: true });
 
-        loadVoices();
-        if (speechSynthesis.onvoiceschanged !== undefined) {
+        updateVoiceButtons();
+        if (window.speechSynthesis && 'onvoiceschanged' in speechSynthesis) {
             speechSynthesis.onvoiceschanged = loadVoices;
         }
 
